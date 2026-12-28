@@ -107,6 +107,10 @@ class WinHelper {
     return this.call(`front ${Number(hwnd)}`, 4000);
   }
 
+  outputs() {
+    return this.call('outputs', 6000);
+  }
+
   dispose() {
     if (this.proc) {
       try { this.proc.stdin.end(); } catch (e) { /* ignore */ }

@@ -602,3 +602,16 @@ button:disabled { cursor: default; }
 
 .set-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .app-version { color: var(--faint); font-weight: 600; white-space: nowrap; }
+
+.foot-right { display: inline-flex; align-items: center; gap: 14px; }
+
+.link-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.link-btn:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }

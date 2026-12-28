@@ -90,11 +90,21 @@
 
             <label class="field">
               <span>Encoder</span>
-              <select data-key="encoder">
+              <select data-key="encoder" id="encoder-select">
+                <option value="auto" id="enc-auto">Auto</option>
                 <option value="x264">CPU (x264)</option>
-                <option value="nvenc">NVIDIA (NVENC)</option>
-                <option value="qsv">Intel (Quick Sync)</option>
-                <option value="amf">AMD (AMF)</option>
+                <option value="nvenc" data-name="NVIDIA (NVENC)">NVIDIA (NVENC)</option>
+                <option value="qsv" data-name="Intel (Quick Sync)">Intel (Quick Sync)</option>
+                <option value="amf" data-name="AMD (AMF)">AMD (AMF)</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Capture method</span>
+              <select data-key="captureMethod">
+                <option value="auto">Auto (recommended)</option>
+                <option value="dda">Desktop Duplication</option>
+                <option value="gdi">GDI (compatibility)</option>
               </select>
             </label>
 
@@ -238,7 +248,10 @@
         </div>
         <div class="set-foot">
           <span>Shortcuts: <kbd>Ctrl ⇧ R</kbd> record / stop · <kbd>Ctrl ⇧ P</kbd> pause / resume</span>
-          <span class="app-version" id="app-version"></span>
+          <span class="foot-right">
+            <button class="link-btn" id="btn-log" title="Open the log from the last recording">Recording log</button>
+            <span class="app-version" id="app-version"></span>
+          </span>
         </div>
       </section>
 

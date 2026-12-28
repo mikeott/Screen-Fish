@@ -6,7 +6,7 @@
     class PcmTap extends AudioWorkletProcessor {
       constructor() {
         super();
-        this.frames = 4800;
+        this.frames = 480;
         this.buf = new Float32Array(this.frames * 2);
         this.n = 0;
       }
@@ -29,6 +29,32 @@
     }
     registerProcessor('pcm-tap', PcmTap);
   `;
+
+  // Raw capture, without voice-call processing
+  const RAW_AUDIO = {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+    channelCount: 2,
+    sampleRate: 48000
+  };
+
+  // Turns processing off on each audio track and describes the result
+  async function rawTracks(stream) {
+    const notes = [];
+    for (const t of stream.getAudioTracks()) {
+      try { await t.applyConstraints(RAW_AUDIO); } catch (e) { /* keep what the browser gave */ }
+      const st = t.getSettings ? t.getSettings() : {};
+      notes.push([
+        st.sampleRate ? `${st.sampleRate} Hz` : '',
+        st.channelCount ? `${st.channelCount} ch` : '',
+        `echo cancel ${st.echoCancellation ? 'on' : 'off'}`,
+        `noise suppress ${st.noiseSuppression ? 'on' : 'off'}`,
+        `auto gain ${st.autoGainControl ? 'on' : 'off'}`
+      ].filter(Boolean).join(', '));
+    }
+    return notes.join('; ');
+  }
 
   const AudioCapture = {
     ctx: null,
@@ -57,16 +83,19 @@
       };
     },
 
-    // Desktop loopback via Electron's legacy constraint, falling back to getDisplayMedia
+    // System audio loopback, falling back to Electron's legacy desktop constraint
     async systemStream() {
       try {
-        return await navigator.mediaDevices.getUserMedia({
-          audio: { mandatory: { chromeMediaSource: 'desktop' } },
-          video: { mandatory: { chromeMediaSource: 'desktop', maxWidth: 16, maxHeight: 16, maxFrameRate: 1 } }
-        });
+        const s = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: RAW_AUDIO });
+        if (s.getAudioTracks().length) return s;
+        s.getTracks().forEach(t => t.stop());
       } catch (e) {
-        return navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        // Try the legacy constraint next
       }
+      return navigator.mediaDevices.getUserMedia({
+        audio: { mandatory: { chromeMediaSource: 'desktop' } },
+        video: { mandatory: { chromeMediaSource: 'desktop', maxWidth: 16, maxHeight: 16, maxFrameRate: 1 } }
+      });
     },
 
     async start(opts) {
@@ -77,18 +106,23 @@
       if (ctx.state === 'suspended') await ctx.resume();
 
       const mix = ctx.createGain();
+      const used = [];
+      const details = [];
       let sources = 0;
 
       if (opts.mic) {
         try {
-          const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+          const audio = Object.assign({}, RAW_AUDIO, { channelCount: { ideal: 2 } });
           if (opts.micId && opts.micId !== 'default') audio.deviceId = { exact: opts.micId };
           const s = await navigator.mediaDevices.getUserMedia({ audio });
           this.streams.push(s);
+          details.push(`mic: ${await rawTracks(s)}`);
           ctx.createMediaStreamSource(s).connect(mix);
           sources++;
+          used.push('mic');
         } catch (e) {
           warnings.push('Microphone unavailable');
+          details.push(`mic: ${e.name || 'Error'} ${e.message || ''}`.trim());
         }
       }
 
@@ -97,20 +131,24 @@
           const s = await this.systemStream();
           s.getVideoTracks().forEach(t => t.stop());
           if (s.getAudioTracks().length) {
+            details.push(`system: ${await rawTracks(s)}`);
             this.streams.push(s);
             ctx.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(mix);
             sources++;
+            used.push('system');
           } else {
             warnings.push('System audio unavailable');
+            details.push('system: stream had no audio track');
           }
         } catch (e) {
           warnings.push('System audio unavailable');
+          details.push(`system: ${e.name || 'Error'} ${e.message || ''}`.trim());
         }
       }
 
       if (!sources) {
         await this.stop();
-        return { ok: false, warnings };
+        return { ok: false, warnings, used, details };
       }
 
       this.workletUrl = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
@@ -140,7 +178,7 @@
 
       this.tap = tap;
       this.analyser = analyser;
-      return { ok: true, warnings };
+      return { ok: true, warnings, used, details, sampleRate: ctx.sampleRate };
     },
 
     async stop() {

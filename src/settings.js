@@ -3,14 +3,18 @@
 const fs = require('fs');
 const path = require('path');
 
-const ENCODERS = ['x264', 'nvenc', 'qsv', 'amf'];
+const ENCODERS = ['auto', 'x264', 'nvenc', 'qsv', 'amf'];
+const CAPTURE = ['auto', 'dda', 'gdi'];
+const SETTINGS_VERSION = 2;
 const PRESETS = ['speed', 'balanced', 'quality', 'max'];
 
 function defaults(videosDir) {
   return {
     folder: path.join(videosDir, 'Screen Fish'),
+    settingsVersion: SETTINGS_VERSION,
     fps: 30,
-    encoder: 'x264',
+    encoder: 'auto',
+    captureMethod: 'auto',
     preset: 'balanced',
     rateControl: 'bitrate',
     bitrate: 8000,
@@ -59,6 +63,7 @@ function clean(input, base) {
   if (typeof input.folder === 'string' && input.folder.trim()) s.folder = input.folder.trim();
   s.fps = [24, 30, 50, 60].includes(Number(input.fps)) ? Number(input.fps) : base.fps;
   s.encoder = ENCODERS.includes(input.encoder) ? input.encoder : base.encoder;
+  s.captureMethod = CAPTURE.includes(input.captureMethod) ? input.captureMethod : base.captureMethod;
   s.preset = PRESETS.includes(input.preset) ? input.preset : base.preset;
   s.rateControl = input.rateControl === 'quality' ? 'quality' : (input.rateControl === 'bitrate' ? 'bitrate' : base.rateControl);
   s.bitrate = Math.round(num(input.bitrate, 500, 100000, base.bitrate));
@@ -83,11 +88,21 @@ function clean(input, base) {
 
 function load(file, videosDir) {
   const base = defaults(videosDir);
+  let raw;
   try {
-    return clean(JSON.parse(fs.readFileSync(file, 'utf8')), base);
+    raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
     return base;
   }
+
+  // Older settings used x264 as the default encoder
+  if (raw && typeof raw === 'object' && !(raw.settingsVersion >= 2)) {
+    if (raw.encoder === 'x264') raw.encoder = 'auto';
+  }
+
+  const s = clean(raw, base);
+  s.settingsVersion = SETTINGS_VERSION;
+  return s;
 }
 
 function save(file, data) {

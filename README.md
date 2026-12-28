@@ -1,8 +1,4 @@
-<img src="screenshots/screen-fish.png" alt="Screen Fish Logo" width="150">
-
 # Screen Fish
-
-## Free Screen Recorder for Windows
 
 A Windows 10/11 screen recorder app for any region you draw or window you select.
 
@@ -13,14 +9,6 @@ Records to MP4 (H.264 + AAC) with microphone and system audio. Both installer an
 Reliable screen capture has always been a pain point on Windows, even with many paid apps falling short. Rather than settle for another disappointing solution, I put Claude.ai to work building an app around a specific set of features I wanted.
 
 This application is built on Electron.
-
-![Screen Fish Main Interface](screenshots/main-interface.png)
-
-![Screen Fish Settings Interface](screenshots/interface-settings.png)
-
-## Downloads
-
-See the [Releases](https://github.com/mikeott/Screen-Fish/releases).
 
 ## Requirements
 
@@ -35,6 +23,8 @@ Screen Fish is Windows-only. Builds for macOS or Linux will open but can't recor
 npm install
 npm start
 ```
+
+FFmpeg and Electron download their binaries with install scripts. npm 12 and later only run those for packages listed under `allowScripts` in `package.json`, which already includes both. If FFmpeg was installed before that entry existed, run `npm rebuild ffmpeg-static` to download it.
 
 ## Build
 
@@ -73,15 +63,16 @@ Window recording captures the area of the screen where the window sits, so anyth
 | Setting | Notes |
 | --- | --- |
 | Save to | Folder for finished MP4s. Defaults to `Videos\Screen Fish`. Files are named `Recording YYYY-MM-DD HH-MM-SS.mp4`. |
-| Encoder | CPU (x264) works everywhere. NVENC / Quick Sync / AMF use the GPU and need matching hardware; you'll get an error on Record if it isn't available. |
-| Quality preset | Encoder speed/quality trade-off. Higher presets use more CPU on x264. |
+| Encoder | **Auto** (default) tests the GPU encoders when the app starts and uses the first that works (NVIDIA NVENC, then AMD AMF, then Intel Quick Sync), otherwise CPU (x264). If the chosen GPU encoder fails to start, Auto switches to x264. Picking an encoder manually skips the fallback; undetected encoders are marked "not detected". |
+| Capture method | **Auto** (default) uses Desktop Duplication, which is fast and handles games and video smoothly, and falls back to GDI if it can't be used. **Desktop Duplication** never falls back. **GDI (compatibility)** is the older, slower method. Desktop Duplication needs the whole area on one display of the main graphics card, so a window spanning two displays, or a display on a second GPU, uses GDI. |
+| Quality preset | Encoder speed/quality trade-off, tuned so recording keeps up in real time. |
 | Rate control | **Bitrate** = fixed kbps. **Constant quality** = CRF/CQ value, lower is better quality and bigger files. |
 | Frame rate | 24 / 30 / 50 / 60 fps. |
 | Output size | 100% (native), or downscale to 75% or 50%. |
 | Capture mouse pointer | On/off. |
-| Microphone | On/off. |
+| Microphone | On/off. Not needed for system audio. |
 | Input device | Any Windows input device, or the system default. |
-| System audio | Everything playing through your default output device. |
+| System audio | Everything playing through your default output device. Works on its own, with or without a microphone. |
 | Audio bitrate | 96 to 320 kbps AAC. |
 | Audio delay | Shift audio in ms if it drifts against the video on your machine. |
 | Countdown | None, 3 or 5 seconds before recording starts. |
@@ -94,10 +85,20 @@ Window recording captures the area of the screen where the window sits, so anyth
 
 ## How it works
 
-- Video is captured by the bundled FFmpeg (`gdigrab`) at physical pixel coordinates, so display scaling and multi-monitor layouts are handled.
-- Mic and system audio are captured and mixed in the app, then streamed to FFmpeg through a named pipe.
+- Video is captured by the bundled FFmpeg using Desktop Duplication (`ddagrab`), or GDI (`gdigrab`) as a fallback, at physical pixel coordinates, so display scaling and multi-monitor layouts are handled.
+- Mic and system audio are captured raw (no echo cancellation, noise suppression or automatic gain), mixed in the app, then streamed to FFmpeg through a named pipe. The screen capture is opened before the audio so both start together.
+- System audio is captured with Screen Fish's own window as the video source Chromium requires, so it doesn't depend on Windows Graphics Capture.
+- When the app starts, each GPU encoder is tested with a short dummy encode to decide what Auto uses.
 - Windows are found and tracked through a small PowerShell helper that uses the Win32 API.
 - Pausing finishes the current segment; resuming starts a new one. Moving a recorded window also starts a new segment at the new position. On Stop the segments are joined into a single MP4 without re-encoding, then the temporary `.parts` folder is removed. If joining fails, the parts are kept so nothing is lost.
+
+## Troubleshooting
+
+- **Low frame rate warning** – after saving, Screen Fish warns if capture couldn't keep up (more than 10% of frames repeated). Use a GPU encoder, a lower frame rate or a smaller area, and make sure Capture method isn't set to GDI.
+- **Audio out of sync** – use **Audio delay** to shift the audio. A negative value makes the audio earlier.
+- **No audio in the recording** – Screen Fish warns after saving if no audio reached the recorder. The `Audio:` line in the recording log shows which sources started, why any failed, and their sample rate, channels and processing.
+- **FFmpeg is missing** – shown when `node_modules\ffmpeg-static\ffmpeg.exe` wasn't downloaded. Run `npm rebuild ffmpeg-static`, or `node node_modules\ffmpeg-static\install.js`, then restart.
+- **Recording log** – the link at the bottom of the settings panel opens a log of the last recording: audio sources, the capture method and encoder used, the FFmpeg command, audio pipe status and frame statistics. It's stored in `%APPDATA%\Screen Fish\logs`.
 
 ## Licence
 

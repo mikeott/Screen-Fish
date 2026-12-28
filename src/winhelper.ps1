@@ -8,6 +8,48 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct DxgiOutputDesc {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+    public int L, T, R, B;
+    public int AttachedToDesktop;
+    public int Rotation;
+    public IntPtr Monitor;
+}
+
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+public struct DxgiAdapterDesc1 {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
+    public uint VendorId, DeviceId, SubSysId, Revision;
+    public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+    public uint LuidLow;
+    public int LuidHigh;
+    public uint Flags;
+}
+
+[ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDxgiFactory1 {
+    void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+    [PreserveSig] int EnumAdapters(uint index, out IntPtr adapter);
+    void MakeWindowAssociation(); void GetWindowAssociation(); void CreateSwapChain(); void CreateSoftwareAdapter();
+    [PreserveSig] int EnumAdapters1(uint index, [MarshalAs(UnmanagedType.Interface)] out IDxgiAdapter1 adapter);
+    [PreserveSig] int IsCurrent();
+}
+
+[ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDxgiAdapter1 {
+    void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+    [PreserveSig] int EnumOutputs(uint index, [MarshalAs(UnmanagedType.Interface)] out IDxgiOutput output);
+    void GetDesc(); void CheckInterfaceSupport();
+    [PreserveSig] int GetDesc1(out DxgiAdapterDesc1 desc);
+}
+
+[ComImport, Guid("ae02eedb-c735-4690-8d52-5a8dc20213aa"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDxgiOutput {
+    void SetPrivateData(); void SetPrivateDataInterface(); void GetPrivateData(); void GetParent();
+    [PreserveSig] int GetDesc(out DxgiOutputDesc desc);
+}
+
 public static class RRWin {
     public delegate bool EnumProc(IntPtr h, IntPtr l);
 
@@ -31,6 +73,9 @@ public static class RRWin {
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr v);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
+    [DllImport("dxgi.dll")] static extern int CreateDXGIFactory1(ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IDxgiFactory1 factory);
+
+    const int DXGI_ERROR_NOT_FOUND = unchecked((int)0x887A0002);
 
     static readonly HashSet<string> SkipClasses = new HashSet<string> {
         "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"
@@ -139,6 +184,61 @@ public static class RRWin {
                ",\"virtual\":" + Virtual() + "}";
     }
 
+    // Display outputs per graphics adapter, in the order Desktop Duplication numbers them
+    public static string Outputs() {
+        var sb = new StringBuilder("[");
+        bool first = true;
+        Guid iid = typeof(IDxgiFactory1).GUID;
+        IDxgiFactory1 factory;
+        if (CreateDXGIFactory1(ref iid, out factory) != 0 || factory == null) return "{\"outputs\":[]}";
+
+        try {
+            for (uint a = 0; a < 16; a++) {
+                IDxgiAdapter1 adapter;
+                int hr = factory.EnumAdapters1(a, out adapter);
+                if (hr == DXGI_ERROR_NOT_FOUND || adapter == null) break;
+                if (hr != 0) continue;
+
+                try {
+                    DxgiAdapterDesc1 ad;
+                    string gpu = adapter.GetDesc1(out ad) == 0 ? ad.Description : "";
+                    bool software = (ad.Flags & 2) != 0;
+
+                    for (uint o = 0; o < 16 && !software; o++) {
+                        IDxgiOutput output;
+                        int ohr = adapter.EnumOutputs(o, out output);
+                        if (ohr == DXGI_ERROR_NOT_FOUND || output == null) break;
+                        if (ohr != 0) continue;
+
+                        try {
+                            DxgiOutputDesc d;
+                            if (output.GetDesc(out d) != 0) continue;
+                            if (!first) sb.Append(',');
+                            first = false;
+                            sb.Append("{\"adapter\":").Append(a)
+                              .Append(",\"output\":").Append(o)
+                              .Append(",\"name\":").Append(Esc(d.DeviceName))
+                              .Append(",\"gpu\":").Append(Esc(gpu))
+                              .Append(",\"attached\":").Append(d.AttachedToDesktop != 0 ? "true" : "false")
+                              .Append(",\"rotation\":").Append(d.Rotation)
+                              .Append(",\"x\":").Append(d.L).Append(",\"y\":").Append(d.T)
+                              .Append(",\"width\":").Append(d.R - d.L).Append(",\"height\":").Append(d.B - d.T)
+                              .Append('}');
+                        } finally {
+                            Marshal.ReleaseComObject(output);
+                        }
+                    }
+                } finally {
+                    Marshal.ReleaseComObject(adapter);
+                }
+            }
+        } finally {
+            Marshal.ReleaseComObject(factory);
+        }
+
+        return "{\"outputs\":" + sb.Append(']') + "}";
+    }
+
     public static string Front(long id) {
         var h = new IntPtr(id);
         if (!IsWindow(h)) return "{\"exists\":false}";
@@ -168,6 +268,7 @@ while ($true) {
             'list'  { $json = [RRWin]::List() }
             'rect'  { $json = [RRWin]::Rect([Int64]$p[2]) }
             'front' { $json = [RRWin]::Front([Int64]$p[2]) }
+            'outputs' { $json = [RRWin]::Outputs() }
             default { $json = 'null' }
         }
         [Console]::Out.WriteLine('{"id":' + $id + ',"ok":true,"data":' + $json + '}')

@@ -1,7 +1,7 @@
 {
   "name": "screen-fish",
   "productName": "Screen Fish",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Record any region or window of your screen to MP4 with microphone and system audio.",
   "main": "main.js",
   "author": "Michael Ott",
@@ -20,6 +20,10 @@
   "devDependencies": {
     "electron": "^45.0.0",
     "electron-builder": "^26.18.0"
+  },
+  "allowScripts": {
+    "electron": true,
+    "ffmpeg-static": true
   },
   "build": {
     "appId": "au.com.rocketapps.screenfish",

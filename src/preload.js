@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
-const EVENTS = ['hotkey', 'rec:failed', 'app:close-request', 'region:changed'];
+const EVENTS = ['hotkey', 'rec:failed', 'rec:notice', 'app:close-request', 'region:changed', 'encoders:ready'];
 
 contextBridge.exposeInMainWorld('api', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('api', {
   openFolder: () => ipcRenderer.invoke('folder:open'),
   showFile: () => ipcRenderer.invoke('file:show'),
   openFile: () => ipcRenderer.invoke('file:open'),
+  openLog: () => ipcRenderer.invoke('log:open'),
 
   selectRegion: mode => ipcRenderer.invoke('region:select', mode),
   getRegion: () => ipcRenderer.invoke('region:get'),

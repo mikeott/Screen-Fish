@@ -6,6 +6,7 @@ const {
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { spawn } = require('child_process');
 const Recorder = require('./src/recorder');
 const store = require('./src/settings');
 const winHelper = require('./src/winhelper');
@@ -34,11 +35,129 @@ let pickerWindows = null;
 let trackTimer = null;
 let dismissRegistered = null;
 let quitting = false;
+let encoderProbe = null;
+let encodersAvailable = null;
+
+const HW_ENCODERS = ['nvenc', 'amf', 'qsv'];
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
+const FFMPEG_MISSING = 'FFmpeg is missing from node_modules. npm 12 skips the download by default: run "npm rebuild ffmpeg-static" in the project folder, then restart Screen Fish.';
+
+function ffmpegMissing() {
+  try {
+    return !fs.existsSync(ffmpegPath());
+  } catch (e) {
+    return true;
+  }
+}
+
 function ffmpegPath() {
   return require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+}
+
+function logPath() {
+  return path.join(app.getPath('userData'), 'logs', 'last-recording.log');
+}
+
+/* ---------- Encoders ---------- */
+
+// Tests an encoder with a short dummy encode
+function probeEncoder(encoder) {
+  return new Promise(resolve => {
+    const args = [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'color=c=black:s=640x360:r=30',
+      '-frames:v', '10',
+      ...Recorder.videoCodecArgs({ encoder, preset: 'balanced', rateControl: 'bitrate', bitrate: 2000, cq: 23 }),
+      '-f', 'null', '-'
+    ];
+    let done = false;
+    const finish = ok => {
+      if (done) return;
+      done = true;
+      resolve(ok);
+    };
+    let proc;
+    try {
+      proc = spawn(ffmpegPath(), args, { windowsHide: true, stdio: 'ignore' });
+    } catch (e) {
+      finish(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try { proc.kill(); } catch (e) { /* ignore */ }
+      finish(false);
+    }, 10000);
+    proc.on('error', () => { clearTimeout(timer); finish(false); });
+    proc.on('exit', code => { clearTimeout(timer); finish(code === 0); });
+  });
+}
+
+function probeEncoders() {
+  if (encoderProbe) return encoderProbe;
+  encoderProbe = (async () => {
+    const found = ['x264'];
+    if (ffmpegMissing()) {
+      encodersAvailable = found;
+      send('encoders:ready', encoderInfo());
+      return found;
+    }
+    for (const enc of HW_ENCODERS) {
+      if (await probeEncoder(enc)) found.push(enc);
+    }
+    encodersAvailable = found;
+    send('encoders:ready', encoderInfo());
+    return found;
+  })();
+  return encoderProbe;
+}
+
+function autoEncoder() {
+  const list = encodersAvailable || [];
+  return HW_ENCODERS.find(e => list.includes(e)) || 'x264';
+}
+
+function encoderInfo() {
+  const auto = autoEncoder();
+  return {
+    probed: !!encodersAvailable,
+    ffmpegMissing: ffmpegMissing(),
+    available: encodersAvailable || [],
+    auto,
+    autoName: Recorder.ENCODER_NAMES[auto]
+  };
+}
+
+/* ---------- Capture source ---------- */
+
+// Picks Desktop Duplication when the area sits on one output of the main graphics adapter
+async function resolveCapture(r) {
+  const method = settings.captureMethod;
+  if (method === 'gdi') return { method: 'gdi', reason: 'chosen in settings' };
+  if (!winHelper.available()) return { method: 'gdi', reason: 'helper unavailable' };
+
+  let outputs = [];
+  try {
+    const res = await winHelper.outputs();
+    outputs = (res && res.outputs) || [];
+  } catch (e) {
+    outputs = [];
+  }
+
+  const fits = o => o.adapter === 0 && o.attached && (o.rotation === 0 || o.rotation === 1) &&
+    r.x >= o.x && r.y >= o.y && r.x + r.width <= o.x + o.width && r.y + r.height <= o.y + o.height;
+  const o = outputs.find(fits);
+
+  if (!o) {
+    const reason = outputs.length ? 'area not on a single display of the main graphics adapter' : 'no outputs found';
+    if (method === 'dda') {
+      return { error: 'Desktop Duplication can\u2019t capture this area. It may span two displays or be on a different graphics card. Set Capture method to Auto or GDI.' };
+    }
+    return { method: 'gdi', reason };
+  }
+
+  return { method: 'dda', output: o.output, offsetX: r.x - o.x, offsetY: r.y - o.y, reason: `${o.name}${o.gpu ? `, ${o.gpu}` : ''}` };
 }
 
 function send(channel, payload) {
@@ -563,7 +682,7 @@ function finishRecording() {
       lastFile = file;
       let size = 0;
       try { size = fs.statSync(file).size; } catch (e) { /* ignore */ }
-      return { ok: true, file, size };
+      return { ok: true, file, size, report: rec.report() };
     })
     .catch(err => ({ ok: false, error: err.message }))
     .finally(() => {
@@ -581,6 +700,7 @@ function finishRecording() {
 ipcMain.handle('rec:start', async (e, opts) => {
   if (recorder) return { ok: false, error: 'Already recording.' };
   if (!region) return { ok: false, error: 'Draw a region or pick a window first.' };
+  if (ffmpegMissing()) return { ok: false, error: FFMPEG_MISSING };
 
   try {
     fs.mkdirSync(settings.folder, { recursive: true });
@@ -603,13 +723,27 @@ ipcMain.handle('rec:start', async (e, opts) => {
     send('region:changed', region);
   }
 
+  let encoder = settings.encoder;
+  const encoderAuto = encoder === 'auto';
+  if (encoderAuto) {
+    await Promise.race([probeEncoders(), wait(15000)]);
+    encoder = autoEncoder();
+  }
+
   const rec = new Recorder({
     ffmpeg: ffmpegPath(),
     region,
     settings: Object.assign({}, settings),
     hasAudio: !!(opts && opts.hasAudio),
-    outFile: outputFile(settings.folder)
+    audioInfo: opts && typeof opts.audioInfo === 'string' ? opts.audioInfo.slice(0, 500) : '',
+    outFile: outputFile(settings.folder),
+    logFile: logPath(),
+    encoder,
+    encoderAuto,
+    resolveCapture
   });
+
+  rec.on('notice', message => send('rec:notice', message));
 
   rec.on('failed', async message => {
     if (recorder !== rec) return;
@@ -668,7 +802,18 @@ ipcMain.on('rec:audio', (e, data) => {
 
 /* ---------- Settings, files, window ---------- */
 
-ipcMain.handle('settings:get', () => Object.assign({}, settings, { region, windowPicker: winHelper.available(), appVersion: app.getVersion() }));
+ipcMain.handle('settings:get', () => Object.assign({}, settings, {
+  region,
+  windowPicker: winHelper.available(),
+  appVersion: app.getVersion(),
+  encoders: encoderInfo()
+}));
+
+ipcMain.handle('log:open', () => {
+  const file = logPath();
+  if (fs.existsSync(file)) return shell.openPath(file);
+  return 'No recording log yet.';
+});
 
 ipcMain.handle('shortcut:check', (e, acc) => {
   if (typeof acc !== 'string' || !store.validAccelerator(acc)) return { ok: false, error: 'That key can’t be used.' };
@@ -689,7 +834,12 @@ ipcMain.handle('settings:save', (e, incoming) => {
   saveSettings();
   if (hadBorder !== settings.showBorder && !recorder && !selectResolve) refreshOutline();
   syncDismissShortcut();
-  return Object.assign({}, settings, { region, windowPicker: winHelper.available() });
+  return Object.assign({}, settings, {
+    region,
+    windowPicker: winHelper.available(),
+    appVersion: app.getVersion(),
+    encoders: encoderInfo()
+  });
 });
 
 ipcMain.handle('folder:browse', async () => {
@@ -764,8 +914,13 @@ app.whenReady().then(() => {
   );
 
   // Supplies system audio loopback to getDisplayMedia without a picker
+  // System audio uses this app's own page as the required video source, avoiding screen capture
   session.defaultSession.setDisplayMediaRequestHandler((request, cb) => {
-    desktopCapturer.getSources({ types: ['screen'] })
+    if (request.frame) {
+      cb({ video: request.frame, audio: 'loopback' });
+      return;
+    }
+    desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } })
       .then(sources => cb({ video: sources[0], audio: 'loopback' }))
       .catch(() => cb({}));
   });
@@ -773,6 +928,7 @@ app.whenReady().then(() => {
   createWindow();
   registerShortcuts();
   refreshOutline();
+  probeEncoders();
 
   // Warms up the window helper so the picker opens quickly
   if (winHelper.available()) winHelper.ensure().catch(() => {});

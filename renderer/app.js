@@ -17,6 +17,8 @@ $(function () {
   let saveTimer = null;
   let countdownCancel = null;
   let defaultMicLabel = '';
+  let encoders = null;
+  let ffmpegWarned = false;
 
   const LABELS = {
     idle: ['READY', 'Record'],
@@ -142,6 +144,26 @@ $(function () {
   }
 
   /* ---------- Settings panel ---------- */
+
+  // Shows which encoder Auto uses and flags undetected ones
+  function renderEncoders(info) {
+    encoders = info || null;
+    if (!encoders) return;
+    if (encoders.ffmpegMissing) {
+      $('#enc-auto').text('Auto (FFmpeg missing)');
+      if (!ffmpegWarned) {
+        ffmpegWarned = true;
+        toast('FFmpeg is missing, so recording won\u2019t work. Run "npm rebuild ffmpeg-static" in the project folder, then restart.', 'error');
+      }
+      return;
+    }
+    $('#enc-auto').text(encoders.probed ? `Auto (${encoders.autoName})` : 'Auto (detecting\u2026)');
+    $('#encoder-select option[data-name]').each(function () {
+      const $o = $(this);
+      const found = !encoders.probed || encoders.available.indexOf($o.val()) !== -1;
+      $o.text(found ? $o.data('name') : `${$o.data('name')} \u2013 not detected`);
+    });
+  }
 
   function fillSettings() {
     $('#settings [data-key]').each(function () {
@@ -372,6 +394,7 @@ $(function () {
     setBusy(true);
 
     let hasAudio = false;
+    let audioInfo = 'off in settings';
     if (settings.micEnabled || settings.systemAudio) {
       const res = await AudioCapture.start({
         mic: settings.micEnabled,
@@ -380,6 +403,10 @@ $(function () {
         onData: bytes => api.sendAudio(bytes)
       });
       hasAudio = res.ok;
+      audioInfo = res.ok
+        ? `using ${res.used.join(' + ')} at ${res.sampleRate} Hz`
+        : 'no audio source started';
+      if (res.details.length) audioInfo += ` (${res.details.join('; ')})`;
       Wave.attach(res.ok ? AudioCapture.analyser : null);
       if (res.warnings.length) toast(`${res.warnings.join(' · ')} — recording continues`, 'error');
     }
@@ -389,7 +416,7 @@ $(function () {
     setState('recording');
     startClock();
 
-    const r = await api.start({ hasAudio });
+    const r = await api.start({ hasAudio, audioInfo });
     setBusy(false);
 
     if (!r.ok) {
@@ -419,7 +446,14 @@ $(function () {
 
     if (r.ok) {
       showSaved(r.file, r.size);
-      toast('Recording saved');
+      const rep = r.report;
+      if (rep && rep.hasAudio && !rep.audioBytes) {
+        toast('Saved, but no audio reached the recorder. Open the Recording log in settings and send it to support.', 'error');
+      } else if (rep && rep.frames > rep.targetFps * 3 && rep.dupRatio > 0.1) {
+        toast(`Saved, but only about ${rep.effectiveFps} of ${rep.targetFps} fps was captured. Try a GPU encoder, a lower frame rate or a smaller area.`, 'error');
+      } else {
+        toast('Recording saved');
+      }
     } else {
       toast(r.error, 'error');
     }
@@ -497,6 +531,16 @@ $(function () {
     if (payload.file) showSaved(payload.file);
   });
 
+  api.on('rec:notice', msg => toast(msg));
+
+  api.on('encoders:ready', renderEncoders);
+
+  $('#btn-log').on('click', () => {
+    api.openLog().then(res => {
+      if (res) toast(res);
+    });
+  });
+
   api.on('region:changed', r => {
     region = r || null;
     renderInfo();
@@ -527,6 +571,7 @@ $(function () {
     region = s.region || null;
     $('#btn-window').toggle(!!s.windowPicker);
     if (s.appVersion) $('#app-version').text(`Screen Fish v${s.appVersion}`);
+    renderEncoders(s.encoders);
     fillSettings();
     renderInfo();
     loadMics();
